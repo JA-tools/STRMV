@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stream Player</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+        body { background-color: #121212; color: #f5f5f5; display: flex; flex-direction: column; align-items: center; padding: 20px; min-height: 100vh; }
+        .container { width: 100%; max-width: 960px; }
+        
+        /* Search Bar */
+        .search-box { display: flex; gap: 10px; margin-bottom: 20px; }
+        input, select, button { padding: 12px 16px; border-radius: 6px; border: 1px solid #333; background: #1e1e1e; color: #fff; font-size: 16px; }
+        input { flex: 1; }
+        input:focus, select:focus { outline: none; border-color: #34cfeb; }
+        button { background: #34cfeb; color: #000; border: none; font-weight: 600; cursor: pointer; transition: background 0.2s; }
+        button:hover { background: #26a8c0; }
+
+        /* Now Playing Header */
+        .now-playing { display: none; font-size: 18px; font-weight: 600; margin-bottom: 10px; color: #fff; }
+
+        /* Video Player Container */
+        .player-wrapper { position: relative; width: 100%; padding-bottom: 56.25%; background: #000; border-radius: 8px; overflow: hidden; margin-bottom: 15px; display: none; }
+        .player-wrapper iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; }
+
+        /* TV Episode Controls */
+        .tv-controls { display: none; gap: 10px; margin-bottom: 20px; align-items: center; background: #1e1e1e; padding: 12px; border-radius: 6px; flex-wrap: wrap; }
+        .tv-controls label { font-size: 14px; color: #aaa; }
+        .tv-controls input { width: 80px; flex: none; padding: 8px; }
+
+        /* Search Results Grid */
+        .results { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 15px; }
+        .card { background: #1e1e1e; border-radius: 6px; overflow: hidden; cursor: pointer; transition: transform 0.2s; }
+        .card:hover { transform: scale(1.03); }
+        .card img { width: 100%; height: 225px; object-fit: cover; display: block; background: #2a2a2a; }
+        .card-info { padding: 10px; }
+        .card-title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .card-meta { font-size: 12px; color: #888; margin-top: 4px; text-transform: uppercase; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <form class="search-box" id="searchForm">
+        <input type="text" id="searchInput" placeholder="Search movies or TV shows..." required>
+        <button type="submit">Search</button>
+    </form>
+
+    <div class="now-playing" id="nowPlaying"></div>
+
+    <div class="player-wrapper" id="playerWrapper">
+        <iframe id="playerFrame" allowfullscreen referrerpolicy="origin"></iframe>
+    </div>
+
+    <div class="tv-controls" id="tvControls">
+        <label>Season:</label>
+        <input type="number" id="seasonInput" value="1" min="1">
+        <label>Episode:</label>
+        <input type="number" id="episodeInput" value="1" min="1">
+        <button type="button" id="updateEpisodeBtn">Load Episode</button>
+    </div>
+
+    <div class="results" id="resultsGrid"></div>
+</div>
+
+<script>
+    const TMDB_API_KEY = '79beb608ed32a75774b74ad1ef911aac';
+
+    // SuperEmbed player settings (carried over from your PHP config)
+    const PLAYER_CONFIG = {
+        embedBase: 'https://multiembed.mov/',
+        resolverEndpoint: 'https://getsuperembed.link/',
+        useResolver: false, // Set true only if getsuperembed.link allows browser CORS from your domain
+        player_font: 'Poppins',
+        player_bg_color: '000000',
+        player_font_color: 'ffffff',
+        player_primary_color: '34cfeb',
+        player_secondary_color: '6900e0',
+        player_loader: 1,
+        preferred_server: 0,
+        player_sources_toggle_type: 2
+    };
+
+    const searchForm = document.getElementById('searchForm');
+    const searchInput = document.getElementById('searchInput');
+    const resultsGrid = document.getElementById('resultsGrid');
+    const nowPlaying = document.getElementById('nowPlaying');
+    const playerWrapper = document.getElementById('playerWrapper');
+    const playerFrame = document.getElementById('playerFrame');
+    const tvControls = document.getElementById('tvControls');
+    const seasonInput = document.getElementById('seasonInput');
+    const episodeInput = document.getElementById('episodeInput');
+    const updateEpisodeBtn = document.getElementById('updateEpisodeBtn');
+
+    let currentMedia = null;
+
+    searchForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const query = searchInput.value.trim();
+        if (!query) return;
+
+        const url = `https://api.themoviedb.org/3/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(query)}`;
+        
+        try {
+            const res = await fetch(url);
+            const data = await res.json();
+            renderResults(data.results || []);
+        } catch (err) {
+            console.error('Search failed:', err);
+        }
+    });
+
+    function renderResults(items) {
+        resultsGrid.innerHTML = '';
+        const filtered = items.filter(item => item.media_type === 'movie' || item.media_type === 'tv');
+
+        filtered.forEach(item => {
+            const title = item.title || item.name;
+            const year = (item.release_date || item.first_air_date || '').split('-')[0];
+            const poster = item.poster_path 
+                ? `https://image.tmdb.org/t/p/w300${item.poster_path}` 
+                : 'https://via.placeholder.com/300x450/1e1e1e/888888?text=No+Poster';
+
+            const card = document.createElement('div');
+            card.className = 'card';
+            card.innerHTML = `
+                <img src="${poster}" alt="${title}" loading="lazy">
+                <div class="card-info">
+                    <div class="card-title">${title}</div>
+                    <div class="card-meta">${item.media_type} ${year ? '• ' + year : ''}</div>
+                </div>
+            `;
+
+            card.addEventListener('click', () => selectMedia(item));
+            resultsGrid.appendChild(card);
+        });
+    }
+
+    function selectMedia(item) {
+        currentMedia = item;
+        const title = item.title || item.name;
+        
+        nowPlaying.style.display = 'block';
+        playerWrapper.style.display = 'block';
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+
+        if (item.media_type === 'tv') {
+            tvControls.style.display = 'flex';
+            seasonInput.value = 1;
+            episodeInput.value = 1;
+            nowPlaying.textContent = `${title} — S1 E1`;
+            loadStream(item.id, 'tv', 1, 1);
+        } else {
+            tvControls.style.display = 'none';
+            nowPlaying.textContent = title;
+            loadStream(item.id, 'movie');
+        }
+    }
+
+    async function loadStream(tmdbId, type, season = 1, episode = 1) {
+        const s = type === 'tv' ? season : 0;
+        const e = type === 'tv' ? episode : 0;
+
+        const params = new URLSearchParams({
+            video_id: tmdbId,
+            tmdb: 1,
+            season: s,
+            episode: e,
+            player_font: PLAYER_CONFIG.player_font,
+            player_bg_color: PLAYER_CONFIG.player_bg_color,
+            player_font_color: PLAYER_CONFIG.player_font_color,
+            player_primary_color: PLAYER_CONFIG.player_primary_color,
+            player_secondary_color: PLAYER_CONFIG.player_secondary_color,
+            player_loader: PLAYER_CONFIG.player_loader,
+            preferred_server: PLAYER_CONFIG.preferred_server,
+            player_sources_toggle_type: PLAYER_CONFIG.player_sources_toggle_type
+        });
+
+        if (PLAYER_CONFIG.useResolver) {
+            try {
+                const res = await fetch(`${PLAYER_CONFIG.resolverEndpoint}?${params.toString()}`);
+                const resolvedUrl = (await res.text()).trim();
+                if (resolvedUrl.startsWith('https://')) {
+                    playerFrame.src = resolvedUrl;
+                    return;
+                }
+            } catch (err) {
+                console.warn('Resolver request failed, falling back to direct embed URL:', err);
+            }
+        }
+
+        let fallbackUrl = `${PLAYER_CONFIG.embedBase}?video_id=${tmdbId}&tmdb=1`;
+        if (type === 'tv') {
+            fallbackUrl += `&s=${season}&e=${episode}`;
+        }
+        playerFrame.src = fallbackUrl;
+    }
+
+    updateEpisodeBtn.addEventListener('click', () => {
+        if (currentMedia && currentMedia.media_type === 'tv') {
+            const s = seasonInput.value || 1;
+            const e = episodeInput.value || 1;
+            const title = currentMedia.title || currentMedia.name;
+            nowPlaying.textContent = `${title} — S${s} E${e}`;
+            loadStream(currentMedia.id, 'tv', s, e);
+        }
+    });
+</script>
+
+</body>
+</html>
